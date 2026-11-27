@@ -1,0 +1,603 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>labiroom</title>
+
+<style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    overflow: hidden;
+    background: #050509;
+    font-family: Arial, sans-serif;
+    color: white;
+}
+
+canvas {
+    display: block;
+}
+
+#menu {
+    position: fixed;
+    inset: 0;
+    background: rgba(3, 3, 9, 0.94);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    z-index: 10;
+    text-align: center;
+    padding: 20px;
+}
+
+h1 {
+    color: #b68cff;
+    font-size: 48px;
+    margin-bottom: 15px;
+    text-shadow: 0 0 20px #813cff;
+}
+
+#menu p {
+    color: #aaa;
+    margin: 8px;
+}
+
+button {
+    margin-top: 25px;
+    padding: 15px 40px;
+    border: 1px solid #a66cff;
+    background: #54258d;
+    color: white;
+    font-size: 18px;
+    cursor: pointer;
+    border-radius: 8px;
+}
+
+button:hover {
+    background: #8244c9;
+}
+
+#hud {
+    position: fixed;
+    top: 20px;
+    left: 20px;
+    z-index: 2;
+    color: white;
+    font-size: 14px;
+    text-shadow: 0 0 5px black;
+    pointer-events: none;
+}
+
+#crosshair {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: white;
+    font-size: 24px;
+    z-index: 2;
+    pointer-events: none;
+}
+
+#message {
+    position: fixed;
+    bottom: 30px;
+    width: 100%;
+    text-align: center;
+    color: #c5a5ff;
+    font-size: 16px;
+    pointer-events: none;
+}
+
+#win {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.92);
+    z-index: 20;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+}
+
+#win h1 {
+    color: #7cffad;
+    text-shadow: 0 0 20px #00ff77;
+}
+
+</style>
+</head>
+
+<body>
+
+<div id="menu">
+    <h1>LABIROOM</h1>
+    <p>Você está perdido em algum lugar...</p>
+    <p>Encontre a saída antes que seja tarde.</p>
+    <br>
+    <p><b>W A S D</b> - Movimentar</p>
+    <p><b>MOUSE</b> - Olhar ao redor</p>
+    <p><b>SHIFT</b> - Correr</p>
+    <button id="start">ENTRAR NO LABIRINTO</button>
+</div>
+
+<div id="hud">
+    <div>LOCALIZAÇÃO: DESCONHECIDA</div>
+    <div id="distance">ENCONTRE A SAÍDA</div>
+</div>
+
+<div id="crosshair">+</div>
+<div id="message">Encontre a saída...</div>
+
+<div id="win">
+    <h1>VOCÊ ESCAPOU!</h1>
+    <p>Parabéns! Você conseguiu encontrar a saída.</p>
+    <button onclick="location.reload()">JOGAR NOVAMENTE</button>
+</div>
+
+<script type="module">
+
+import * as THREE from
+'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+// CONFIGURAÇÕES
+
+const SIZE = 21;
+const CELL = 4;
+const WALL_HEIGHT = 4;
+const PLAYER_RADIUS = 0.35;
+
+let map = [];
+let keys = {};
+let started = false;
+let won = false;
+let yaw = 0;
+let pitch = 0;
+
+let velocity = 0;
+
+// CENA
+
+const scene = new THREE.Scene();
+
+scene.background = new THREE.Color(0x080812);
+scene.fog = new THREE.FogExp2(0x080812, 0.035);
+
+const camera = new THREE.PerspectiveCamera(
+    75,
+    window.innerWidth / window.innerHeight,
+    0.1,
+    100
+);
+
+camera.position.set(-38, 1.7, -38);
+
+const renderer = new THREE.WebGLRenderer({
+    antialias: true
+});
+
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+document.body.appendChild(renderer.domElement);
+
+// ILUMINAÇÃO
+
+const ambient = new THREE.AmbientLight(0x554466, 0.5);
+scene.add(ambient);
+
+const flashlight = new THREE.SpotLight(
+    0xffffff,
+    90,
+    22,
+    Math.PI / 5,
+    0.5,
+    1.5
+);
+
+flashlight.position.set(0, 0, 0);
+flashlight.target.position.set(0, 0, -1);
+
+camera.add(flashlight);
+camera.add(flashlight.target);
+scene.add(camera);
+
+// MATERIAIS
+
+const wallMaterial = new THREE.MeshStandardMaterial({
+    color: 0x292735,
+    roughness: 0.9
+});
+
+const floorMaterial = new THREE.MeshStandardMaterial({
+    color: 0x17151f,
+    roughness: 1
+});
+
+const ceilingMaterial = new THREE.MeshStandardMaterial({
+    color: 0x111019,
+    roughness: 1
+});
+
+// GERAÇÃO DO LABIRINTO
+
+function generateMaze() {
+
+    map = [];
+
+    for (let z = 0; z < SIZE; z++) {
+        map[z] = [];
+
+        for (let x = 0; x < SIZE; x++) {
+            map[z][x] = 1;
+        }
+    }
+
+    function carve(x, z) {
+
+        map[z][x] = 0;
+
+        const directions = [
+            [0, -2],
+            [0, 2],
+            [-2, 0],
+            [2, 0]
+        ];
+
+        directions.sort(() => Math.random() - 0.5);
+
+        for (const [dx, dz] of directions) {
+
+            const nx = x + dx;
+            const nz = z + dz;
+
+            if (
+                nx > 0 &&
+                nz > 0 &&
+                nx < SIZE - 1 &&
+                nz < SIZE - 1 &&
+                map[nz][nx] === 1
+            ) {
+
+                map[z + dz / 2][x + dx / 2] = 0;
+
+                carve(nx, nz);
+            }
+        }
+    }
+
+    carve(1, 1);
+}
+
+generateMaze();
+
+// CONVERTER MAPA PARA POSIÇÃO 3D
+
+function worldX(x) {
+    return (x - SIZE / 2 + 0.5) * CELL;
+}
+
+function worldZ(z) {
+    return (z - SIZE / 2 + 0.5) * CELL;
+}
+
+// CONSTRUIR CENÁRIO
+
+const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(SIZE * CELL, SIZE * CELL),
+    floorMaterial
+);
+
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = 0;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const ceiling = new THREE.Mesh(
+    new THREE.PlaneGeometry(SIZE * CELL, SIZE * CELL),
+    ceilingMaterial
+);
+
+ceiling.rotation.x = Math.PI / 2;
+ceiling.position.y = WALL_HEIGHT;
+scene.add(ceiling);
+
+// PAREDES
+
+const wallGeometry = new THREE.BoxGeometry(
+    CELL,
+    WALL_HEIGHT,
+    CELL
+);
+
+for (let z = 0; z < SIZE; z++) {
+
+    for (let x = 0; x < SIZE; x++) {
+
+        if (map[z][x] === 1) {
+
+            const wall = new THREE.Mesh(
+                wallGeometry,
+                wallMaterial
+            );
+
+            wall.position.set(
+                worldX(x),
+                WALL_HEIGHT / 2,
+                worldZ(z)
+            );
+
+            wall.castShadow = true;
+            wall.receiveShadow = true;
+
+            scene.add(wall);
+        }
+    }
+}
+
+// SAÍDA
+
+const exit = new THREE.Group();
+
+const exitLight = new THREE.PointLight(
+    0x00ff88,
+    18,
+    12
+);
+
+exitLight.position.y = 2;
+exit.add(exitLight);
+
+const portal = new THREE.Mesh(
+    new THREE.TorusGeometry(1.1, 0.13, 12, 32),
+    new THREE.MeshStandardMaterial({
+        color: 0x00ff88,
+        emissive: 0x00ff55,
+        emissiveIntensity: 2
+    })
+);
+
+portal.position.y = 1.7;
+exit.add(portal);
+
+exit.position.set(
+    worldX(SIZE - 2),
+    0,
+    worldZ(SIZE - 2)
+);
+
+scene.add(exit);
+
+// JOGADOR
+
+const player = {
+    x: worldX(1),
+    z: worldZ(1),
+    speed: 5
+};
+
+camera.position.set(player.x, 1.7, player.z);
+
+// COLISÕES
+
+function blocked(x, z) {
+
+    const radius = PLAYER_RADIUS;
+
+    for (let row = 0; row < SIZE; row++) {
+
+        for (let col = 0; col < SIZE; col++) {
+
+            if (map[row][col] === 1) {
+
+                const wx = worldX(col);
+                const wz = worldZ(row);
+
+                const closestX = Math.max(
+                    wx - CELL / 2,
+                    Math.min(x, wx + CELL / 2)
+                );
+
+                const closestZ = Math.max(
+                    wz - CELL / 2,
+                    Math.min(z, wz + CELL / 2)
+                );
+
+                const dx = x - closestX;
+                const dz = z - closestZ;
+
+                if (
+                    dx * dx + dz * dz <
+                    radius * radius
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+// TECLADO
+
+document.addEventListener("keydown", (e) => {
+    keys[e.code] = true;
+});
+
+document.addEventListener("keyup", (e) => {
+    keys[e.code] = false;
+});
+
+// MOUSE
+
+document.addEventListener("mousemove", (e) => {
+
+    if (!started || document.pointerLockElement !== document.body) {
+        return;
+    }
+
+    yaw -= e.movementX * 0.002;
+    pitch -= e.movementY * 0.002;
+
+    pitch = Math.max(
+        -1.3,
+        Math.min(1.3, pitch)
+    );
+
+    camera.rotation.order = "YXZ";
+    camera.rotation.y = yaw;
+    camera.rotation.x = pitch;
+});
+
+// INICIAR JOGO
+
+document.getElementById("start").addEventListener("click", () => {
+
+    started = true;
+
+    document.getElementById("menu").style.display = "none";
+
+    document.body.requestPointerLock();
+});
+
+// PAUSAR AO SAIR DO MOUSE
+
+document.addEventListener("pointerlockchange", () => {
+
+    if (!document.pointerLockElement && started && !won) {
+
+        document.getElementById("menu").style.display = "flex";
+        document.querySelector("#menu h1").textContent = "PAUSADO";
+        document.querySelector("#menu p").textContent =
+            "Clique para continuar sua exploração.";
+
+        document.getElementById("start").textContent = "CONTINUAR";
+    }
+});
+
+// MOVIMENTAÇÃO
+
+function movePlayer(delta) {
+
+    if (!started || won ||
+        document.pointerLockElement !== document.body) {
+        return;
+    }
+
+    let forward = 0;
+    let side = 0;
+
+    if (keys["KeyW"]) forward++;
+    if (keys["KeyS"]) forward--;
+    if (keys["KeyD"]) side++;
+    if (keys["KeyA"]) side--;
+
+    const length = Math.hypot(forward, side);
+
+    if (length > 0) {
+        forward /= length;
+        side /= length;
+    }
+
+    const speed = keys["ShiftLeft"] ? 9 : player.speed;
+
+    const dx = (
+        -Math.sin(yaw) * forward +
+        Math.cos(yaw) * side
+    ) * speed * delta;
+
+    const dz = (
+        -Math.cos(yaw) * forward -
+        Math.sin(yaw) * side
+    ) * speed * delta;
+
+    if (!blocked(player.x + dx, player.z)) {
+        player.x += dx;
+    }
+
+    if (!blocked(player.x, player.z + dz)) {
+        player.z += dz;
+    }
+
+    camera.position.set(
+        player.x,
+        1.7,
+        player.z
+    );
+
+    // VERIFICAR SAÍDA
+
+    const distance = Math.hypot(
+        player.x - exit.position.x,
+        player.z - exit.position.z
+    );
+
+    document.getElementById("distance").textContent =
+        "SAÍDA: " + Math.round(distance) + " METROS";
+
+    if (distance < 2) {
+        winGame();
+    }
+}
+
+// VITÓRIA
+
+function winGame() {
+
+    won = true;
+
+    document.exitPointerLock();
+
+    document.getElementById("win").style.display = "flex";
+}
+
+// ANIMAÇÃO
+
+const clock = new THREE.Clock();
+
+function animate() {
+
+    requestAnimationFrame(animate);
+
+    const delta = Math.min(clock.getDelta(), 0.05);
+
+    movePlayer(delta);
+
+    exit.rotation.y += delta * 0.8;
+
+    renderer.render(scene, camera);
+}
+
+animate();
+
+// REDIMENSIONAMENTO
+
+window.addEventListener("resize", () => {
+
+    camera.aspect =
+        window.innerWidth / window.innerHeight;
+
+    camera.updateProjectionMatrix();
+
+    renderer.setSize(
+        window.innerWidth,
+        window.innerHeight
+    );
+});
+
+</script>
+
+</body>
+</html>
